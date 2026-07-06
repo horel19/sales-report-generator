@@ -7,7 +7,14 @@ authors = [
     { name = "Hector Orellana", email = "horel19nn@gmail.com" }
 ]
 requires-python = ">=3.14"
-dependencies = []
+dependencies = [
+    "apscheduler>=3.11.3",
+    "pandas>=3.0.3",
+    "pydantic>=2.13.4",
+    "pydantic-settings>=2.14.2",
+    "python-dotenv>=1.2.2",
+    "reportlab>=5.0.0",
+]
 
 [project.scripts]
 sales-report-generator = "sales_report_generator:main"
@@ -15,3 +22,9 @@ sales-report-generator = "sales_report_generator:main"
 [build-system]
 requires = ["uv_build>=0.11.24,<0.12.0"]
 build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "pytest>=9.1.1",
+    "ruff>=0.15.20",
+]
