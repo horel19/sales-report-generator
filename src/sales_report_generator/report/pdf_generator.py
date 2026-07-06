@@ -1,0 +1,245 @@
+"""Generate a formatted PDF weekly sales report from a :class:`WeeklySummary`.
+
+The report is laid out with reportlab's Platypus flowables in this order:
+
+1. Header — report title, the current week's date range, and the generation
+   timestamp.
+2. Summary totals — current-week revenue and units, each with a week-over-week
+   change indicator (up/down arrow and color, or a "no prior data" label when
+   there is no prior-week data).
+3. Breakdown tables — by product and by region (revenue and units).
+4. Top performers — top products and top regions by revenue, highlighted.
+
+Currency is rendered as ``$1,234.56``; percentage change as ``+150.0%`` with an
+arrow. The generator takes a typed summary and writes it to ``output_path``,
+returning that path so the mailer can attach the file.
+"""
+
+from datetime import datetime
+from pathlib import Path
+
+from reportlab.lib import colors
+from reportlab.lib.enums import TA_RIGHT
+from reportlab.lib.pagesizes import letter
+from reportlab.lib.styles import ParagraphStyle
+from reportlab.lib.units import inch
+from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
+
+from sales_report_generator.processing.transform import (
+    ProductBreakdown,
+    RegionBreakdown,
+    WeeklySummary,
+)
+
+# --- Palette (hex strings; converted to reportlab colors where needed) ---
+_HEADER_FG = "#2c3e50"
+_TABLE_HEADER_BG = "#eef2f7"
+_TOP_BG = "#fff8dc"
+_GRID = "#cccccc"
+_POSITIVE = "#2e7d32"
+_NEGATIVE = "#c62828"
+_NEUTRAL = "#888888"
+
+# Shared column widths for every breakdown / top-performer table.
+_COL_WIDTHS = [3.0 * inch, 1.5 * inch, 1.0 * inch]
+
+
+def format_currency(value: float) -> str:
+    """Render a number as currency, e.g. ``$1,234.56``."""
+    return f"${value:,.2f}"
+
+
+def format_pct(change: float | None) -> str:
+    """Render a fractional change with a sign and arrow, or a no-data label.
+
+    ``change`` is a fraction (``1.5`` means +150%). A negative change shows a
+    down arrow; a positive one an up arrow; ``None`` (no prior week) shows a
+    "no prior data" label instead of a bare blank or division error.
+    """
+    if change is None:
+        return "— no prior data"
+    pct = change * 100
+    if pct > 0:
+        return f"▲ +{pct:.1f}%"
+    if pct < 0:
+        return f"▼ {pct:.1f}%"
+    return f"{pct:.1f}%"
+
+
+def format_week_range(week_start, week_end) -> str:
+    """Render a Monday–Sunday range compactly, e.g. ``Jan 15 – Jan 21, 2024``."""
+    if week_start.year == week_end.year:
+        return f"{week_start:%b} {week_start.day} – {week_end:%b} {week_end.day}, {week_end.year}"
+    return (
+        f"{week_start:%b} {week_start.day}, {week_start.year}"
+        f" – {week_end:%b} {week_end.day}, {week_end.year}"
+    )
+
+
+def _pct_span(change: float | None) -> str:
+    """Wrap :func:`format_pct` in a colored ``<font>`` tag for Paragraphs."""
+    if change is None:
+        return f'<font color="{_NEUTRAL}">{format_pct(change)}</font>'
+    pct = change * 100
+    hex_color = _POSITIVE if pct > 0 else _NEGATIVE if pct < 0 else _NEUTRAL
+    return f'<font color="{hex_color}">{format_pct(change)}</font>'
+
+
+def _styles() -> dict[str, ParagraphStyle]:
+    """Build the ParagraphStyles used in the report."""
+    base = ParagraphStyle("Base", fontName="Helvetica", fontSize=10, leading=14)
+    return {
+        "title": ParagraphStyle(
+            "Title",
+            parent=base,
+            fontName="Helvetica-Bold",
+            fontSize=20,
+            spaceAfter=4,
+            textColor=colors.HexColor(_HEADER_FG),
+        ),
+        "subtitle": ParagraphStyle(
+            "Subtitle",
+            parent=base,
+            fontSize=10,
+            spaceAfter=2,
+            textColor=colors.HexColor(_NEUTRAL),
+        ),
+        "heading": ParagraphStyle(
+            "Heading",
+            parent=base,
+            fontName="Helvetica-Bold",
+            fontSize=13,
+            spaceBefore=14,
+            spaceAfter=6,
+            textColor=colors.HexColor(_HEADER_FG),
+        ),
+        "body": base,
+        "right": ParagraphStyle("Right", parent=base, alignment=TA_RIGHT),
+    }
+
+
+def _breakdown_table(
+    rows: list[ProductBreakdown] | list[RegionBreakdown],
+    name_header: str,
+    name_attr: str,
+    styles: dict[str, ParagraphStyle],
+    highlight: bool = False,
+) -> Table:
+    """Build a three-column table (name | revenue | units) with a header row."""
+    header = [
+        Paragraph(f"<b>{name_header}</b>", styles["body"]),
+        Paragraph("<b>Revenue</b>", styles["right"]),
+        Paragraph("<b>Units</b>", styles["right"]),
+    ]
+    data: list[list] = [header]
+    if not rows:
+        data.append([Paragraph("— no data —", styles["body"]), "", ""])
+    else:
+        for row in rows:
+            data.append(
+                [
+                    Paragraph(str(getattr(row, name_attr)), styles["body"]),
+                    Paragraph(format_currency(row.revenue), styles["right"]),
+                    Paragraph(str(row.units), styles["right"]),
+                ]
+            )
+
+    table = Table(data, colWidths=_COL_WIDTHS)
+    table.setStyle(_table_style(highlight))
+    return table
+
+
+def _table_style(highlight: bool = False) -> TableStyle:
+    """Shared TableStyle: header tint, grid, alternating row banding."""
+    bg = colors.HexColor(_TOP_BG) if highlight else colors.HexColor(_TABLE_HEADER_BG)
+    return TableStyle(
+        [
+            ("BACKGROUND", (0, 0), (-1, 0), bg),
+            ("LINEBELOW", (0, 0), (-1, 0), 0.75, colors.HexColor(_HEADER_FG)),
+            ("GRID", (0, 1), (-1, -1), 0.25, colors.HexColor(_GRID)),
+            ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, colors.HexColor("#f7f9fb")]),
+            ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+            ("TOPPADDING", (0, 0), (-1, -1), 4),
+            ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
+            ("LEFTPADDING", (0, 0), (-1, -1), 6),
+            ("RIGHTPADDING", (0, 0), (-1, -1), 6),
+        ]
+    )
+
+
+def _summary_table(summary: WeeklySummary, styles: dict[str, ParagraphStyle]) -> Table:
+    """Two-column table of current-week totals with week-over-week change."""
+    rows = [
+        ["Current week revenue", format_currency(summary.current_week.revenue)],
+        ["Current week units", str(summary.current_week.units)],
+        ["Revenue vs. last week", Paragraph(_pct_span(summary.revenue_pct_change), styles["body"])],
+        ["Units vs. last week", Paragraph(_pct_span(summary.units_pct_change), styles["body"])],
+    ]
+    table = Table(rows, colWidths=[3.0 * inch, 2.5 * inch])
+    table.setStyle(
+        TableStyle(
+            [
+                ("FONT", (0, 0), (0, -1), "Helvetica", 10),
+                ("FONT", (1, 0), (1, -1), "Helvetica-Bold", 10),
+                ("ALIGN", (1, 0), (1, -1), "LEFT"),
+                ("LINEBELOW", (0, 0), (-1, -1), 0.25, colors.HexColor(_GRID)),
+                ("TOPPADDING", (0, 0), (-1, -1), 5),
+                ("BOTTOMPADDING", (0, 0), (-1, -1), 5),
+                ("LEFTPADDING", (0, 0), (-1, -1), 0),
+            ]
+        )
+    )
+    return table
+
+
+def _top_performers(summary: WeeklySummary, styles: dict[str, ParagraphStyle]) -> list:
+    """Highlighted top-products and top-regions tables, stacked vertically."""
+    products = _breakdown_table(
+        summary.top_products_by_revenue, "Product", "product", styles, highlight=True
+    )
+    regions = _breakdown_table(
+        summary.top_regions_by_revenue, "Region", "region", styles, highlight=True
+    )
+    return [products, Spacer(1, 8), regions]
+
+
+def _build_story(summary: WeeklySummary) -> list:
+    """Assemble the ordered list of flowables that make up the report."""
+    styles = _styles()
+    cw = summary.current_week
+
+    return [
+        Paragraph("Weekly Sales Report", styles["title"]),
+        Paragraph(format_week_range(cw.week_start, cw.week_end), styles["subtitle"]),
+        Paragraph(f"Generated: {datetime.now():%Y-%m-%d %H:%M}", styles["subtitle"]),
+        Spacer(1, 10),
+        Paragraph("Summary", styles["heading"]),
+        _summary_table(summary, styles),
+        Paragraph("Breakdown by Product", styles["heading"]),
+        _breakdown_table(summary.by_product, "Product", "product", styles),
+        Paragraph("Breakdown by Region", styles["heading"]),
+        _breakdown_table(summary.by_region, "Region", "region", styles),
+        Paragraph("Top Performers", styles["heading"]),
+        *_top_performers(summary, styles),
+    ]
+
+
+def generate_pdf_report(summary: WeeklySummary, output_path: Path) -> Path:
+    """Render ``summary`` to a PDF at ``output_path`` and return that path.
+
+    The parent directory is created if missing. Returns the path as a
+    :class:`pathlib.Path` so the mailer can attach the generated file.
+
+    Args:
+        summary: Typed weekly summary to render.
+        output_path: Where to write the PDF. A ``str`` is accepted too.
+
+    Returns:
+        The path the PDF was written to.
+    """
+    output_path = Path(output_path)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+
+    doc = SimpleDocTemplate(str(output_path), pagesize=letter, title="Weekly Sales Report")
+    doc.build(_build_story(summary))
+    return output_path
