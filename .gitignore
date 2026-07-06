@@ -1,0 +1,29 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.eggs/
+
+# Virtual environment
+.venv/
+
+# Environment variables
+.env
+
+# Distribution / build
+dist/
+build/
+
+# Testing
+.pytest_cache/
+.coverage
+
+# IDE
+.vscode/
+.idea/
+
+# Generated reports (don't commit generated PDFs)
+output/*.pdf
+
+# OS
+.DS_Store
