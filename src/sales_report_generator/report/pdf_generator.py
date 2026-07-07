@@ -9,6 +9,10 @@ The report is laid out with reportlab's Platypus flowables in this order:
    there is no prior-week data).
 3. Breakdown tables — by product and by region (revenue and units).
 4. Top performers — top products and top regions by revenue, highlighted.
+5. A bar chart — revenue by product, drawn with reportlab's own charting
+   flowables (no matplotlib dependency) and placed beside the product breakdown
+   it visualizes. Skipped when there is no product data so an empty week never
+   renders a meaningless empty axis frame.
 
 Currency is rendered as ``$1,234.56``; percentage change as ``+150.0%`` with an
 arrow. The generator takes a typed summary and writes it to ``output_path``,
@@ -18,6 +22,8 @@ returning that path so the mailer can attach the file.
 from datetime import datetime
 from pathlib import Path
 
+from reportlab.graphics.charts.barcharts import VerticalBarChart
+from reportlab.graphics.shapes import Drawing
 from reportlab.lib import colors
 from reportlab.lib.enums import TA_RIGHT
 from reportlab.lib.pagesizes import letter
@@ -42,6 +48,13 @@ _NEUTRAL = "#888888"
 
 # Shared column widths for every breakdown / top-performer table.
 _COL_WIDTHS = [3.0 * inch, 1.5 * inch, 1.0 * inch]
+
+# Revenue-by-product bar chart geometry. Capped so category labels stay legible;
+# the breakdown table above it already lists every product, so truncating the
+# chart to the top earners is a legibility choice, not a data loss.
+_CHART_WIDTH = 6.0 * inch
+_CHART_HEIGHT = 2.2 * inch
+_CHART_MAX_BARS = 8
 
 
 def format_currency(value: float) -> str:
@@ -203,12 +216,59 @@ def _top_performers(summary: WeeklySummary, styles: dict[str, ParagraphStyle]) -
     return [products, Spacer(1, 8), regions]
 
 
+def _format_axis_currency(value: float) -> str:
+    """Whole-dollar currency for bar-chart value-axis ticks, e.g. ``$1,000``.
+
+    Cents are dropped on the axis (a dense scale would overcrowd), but the shape
+    still reads as currency so axis ticks never show raw floats like ``1234.5``.
+    """
+    return f"${value:,.0f}"
+
+
+def _revenue_by_product_chart(
+    rows: list[ProductBreakdown],
+) -> Drawing | None:
+    """Vertical bar chart of revenue by product, or ``None`` when there's no data.
+
+    Uses at most :data:`_CHART_MAX_BARS` products so the category labels stay
+    legible; the breakdown is already revenue-sorted, so the truncated chart
+    shows the top earners. Returns ``None`` for an empty breakdown so the report
+    skips the chart rather than rendering an empty axis frame.
+    """
+    if not rows:
+        return None
+
+    selected = rows[:_CHART_MAX_BARS]
+    labels = [r.product for r in selected]
+    values = [r.revenue for r in selected]
+
+    drawing = Drawing(_CHART_WIDTH, _CHART_HEIGHT)
+    chart = VerticalBarChart()
+    chart.x = 48
+    chart.y = 26
+    chart.width = _CHART_WIDTH - 58
+    chart.height = _CHART_HEIGHT - 36
+    chart.data = [values]
+    chart.categoryAxis.categoryNames = labels
+    chart.categoryAxis.labels.fontName = "Helvetica"
+    chart.categoryAxis.labels.fontSize = 8
+    chart.categoryAxis.labels.dy = -2
+    chart.valueAxis.valueMin = 0
+    chart.valueAxis.labelTextFormat = _format_axis_currency
+    chart.valueAxis.labels.fontName = "Helvetica"
+    chart.valueAxis.labels.fontSize = 8
+    chart.bars[0].fillColor = colors.HexColor(_HEADER_FG)
+    chart.bars[0].strokeColor = colors.HexColor(_HEADER_FG)
+    drawing.add(chart)
+    return drawing
+
+
 def _build_story(summary: WeeklySummary) -> list:
     """Assemble the ordered list of flowables that make up the report."""
     styles = _styles()
     cw = summary.current_week
 
-    return [
+    story: list = [
         Paragraph("Weekly Sales Report", styles["title"]),
         Paragraph(format_week_range(cw.week_start, cw.week_end), styles["subtitle"]),
         Paragraph(f"Generated: {datetime.now():%Y-%m-%d %H:%M}", styles["subtitle"]),
@@ -217,11 +277,24 @@ def _build_story(summary: WeeklySummary) -> list:
         _summary_table(summary, styles),
         Paragraph("Breakdown by Product", styles["heading"]),
         _breakdown_table(summary.by_product, "Product", "product", styles),
-        Paragraph("Breakdown by Region", styles["heading"]),
-        _breakdown_table(summary.by_region, "Region", "region", styles),
-        Paragraph("Top Performers", styles["heading"]),
-        *_top_performers(summary, styles),
     ]
+
+    # Revenue-by-product chart, placed beside the breakdown it visualizes.
+    # Skipped on an empty week so no axis frame is rendered for nothing.
+    chart = _revenue_by_product_chart(summary.by_product)
+    if chart is not None:
+        story.append(chart)
+        story.append(Spacer(1, 12))
+
+    story.extend(
+        [
+            Paragraph("Breakdown by Region", styles["heading"]),
+            _breakdown_table(summary.by_region, "Region", "region", styles),
+            Paragraph("Top Performers", styles["heading"]),
+            *_top_performers(summary, styles),
+        ]
+    )
+    return story
 
 
 def generate_pdf_report(summary: WeeklySummary, output_path: Path) -> Path:
