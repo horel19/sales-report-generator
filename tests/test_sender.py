@@ -231,3 +231,20 @@ def test_smtp_auth_failure_propagates_as_email_delivery_error(tmp_path: Path, sm
 
     # The original cause is preserved for the scheduler's log, not swallowed.
     assert exc_info.value.__cause__ is auth_error
+
+
+def test_missing_pdf_path_raises_file_not_found_not_email_delivery_error(
+    tmp_path: Path, smtp_server
+):
+    # A missing PDF is a pipeline bug, not a delivery failure: _build_message
+    # reads the attachment before the try/except around the network call, so a
+    # missing file surfaces as a raw FileNotFoundError rather than the
+    # EmailDeliveryError that wraps delivery failures.
+    summary = _summary()
+    missing_pdf = tmp_path / "does-not-exist.pdf"
+
+    with pytest.raises(FileNotFoundError):
+        send_report_email(missing_pdf, _settings(), summary)
+
+    # The failure pre-dates any SMTP connection — no server was constructed.
+    assert smtp_server.instances == []
