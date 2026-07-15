@@ -37,8 +37,6 @@ runnable end to end via `uv run sales-report-generator`, configured via `.env`.*
 
 ## Known open issues
 - pyproject.toml still has the placeholder description "Add your description here"
-- `data/sample_sales.csv` is currently untracked (sample seed data) — decide
-  whether to commit it so the app runs out of the box
 
 ## Architectural decisions (do not re-litigate these without discussion)
 - Week boundary: Monday -> Sunday (see transform.py module docstring)
@@ -55,4 +53,7 @@ runnable end to end via `uv run sales-report-generator`, configured via `.env`.*
 - APScheduler 3.11.3 installs no signal handlers (verified in the package
   source): start()'s blocking wait propagates KeyboardInterrupt on Ctrl-C, so
   main() catches it for a clean shutdown line; SIGTERM terminates without raising
+- data/ ignores real sales data (data/*) but tracks the committed sample
+  fixture (data/.gitkeep, data/sample_sales.csv) — live exports dropped there
+  stay out of git by default; the app runs out of the box against the sample
 - Conventional Commits, one concern per commit, no scope prefix
