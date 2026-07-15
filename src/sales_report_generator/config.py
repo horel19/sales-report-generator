@@ -37,6 +37,11 @@ class Settings(BaseSettings):
     # --- Recipient ---
     report_recipient: str
 
+    # --- Report schedule (weekly APScheduler cron) ---
+    # day is an APScheduler day-of-week token (mon, tue, ...); hour is 0-23.
+    report_schedule_day: str = "mon"
+    report_schedule_hour: int = 8
+
     # --- Data source (CSV by default) ---
     sales_data_path: Path = Path("data/sample_sales.csv")
 
