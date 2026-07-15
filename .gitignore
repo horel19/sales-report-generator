@@ -10,6 +10,9 @@ __pycache__/
 # Environment variables
 .env
 
+# Credentials (Google Sheets service account, etc.) — never commit secrets
+credentials/
+
 # Distribution / build
 dist/
 build/
