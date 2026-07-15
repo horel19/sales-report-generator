@@ -83,6 +83,10 @@ def send_report_email(pdf_path: Path, settings: Settings, summary: WeeklySummary
     try:
         with smtplib.SMTP(settings.smtp_host, settings.smtp_port) as smtp:
             smtp.starttls()
+            # Re-issue EHLO over the now-encrypted channel per RFC 3207: a server
+            # may advertise different (or fewer) AUTH mechanisms after the TLS
+            # upgrade, so login() should see the post-TLS capability banner.
+            smtp.ehlo()
             smtp.login(settings.smtp_username, settings.smtp_password.get_secret_value())
             smtp.send_message(message)
     except (smtplib.SMTPException, OSError) as exc:

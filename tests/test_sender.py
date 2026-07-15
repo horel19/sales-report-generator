@@ -90,6 +90,11 @@ class _FakeSMTP:
             raise _FakeSMTP.failure
         self.calls.append(("starttls",))
 
+    def ehlo(self) -> None:
+        if _FakeSMTP.raise_on == "ehlo":
+            raise _FakeSMTP.failure
+        self.calls.append(("ehlo",))
+
     def login(self, username: str, password: str) -> None:
         if _FakeSMTP.raise_on == "login":
             raise _FakeSMTP.failure
@@ -141,7 +146,7 @@ def _text_body(message: object) -> str:
     raise AssertionError("message has no text/plain part")
 
 
-def test_connects_with_starttls_then_login_then_send(tmp_path: Path, smtp_server):
+def test_connects_with_starttls_then_ehlo_then_login_then_send(tmp_path: Path, smtp_server):
     summary = _summary()
     pdf = _write_pdf(tmp_path, summary)
 
@@ -150,8 +155,9 @@ def test_connects_with_starttls_then_login_then_send(tmp_path: Path, smtp_server
     server = smtp_server.instances[0]
     assert server.host == "smtp.example.com"
     assert server.port == 587
-    # The required order for STARTTLS on port 587.
-    assert [call[0] for call in server.calls] == ["starttls", "login", "send_message"]
+    # The required order for STARTTLS on port 587: upgrade, re-EHLO on the
+    # encrypted channel (RFC 3207), then authenticate, then send.
+    assert [call[0] for call in server.calls] == ["starttls", "ehlo", "login", "send_message"]
 
 
 def test_login_uses_unwrapped_secret_not_the_secretstr_object(tmp_path: Path, smtp_server):
