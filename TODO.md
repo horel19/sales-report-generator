@@ -1,6 +1,6 @@
 # TODO / Project State
 
-## Status: Core pipeline complete — runnable end to end
+## Status: MVP complete — verified end to end
 
 ## Completed (tested, committed)
 - config.py — Settings via pydantic-settings (tests/test_config.py, 8 tests)
@@ -30,6 +30,12 @@
 
 **The full pipeline — load -> transform -> PDF -> email -> schedule — is
 runnable end to end via `uv run sales-report-generator`, configured via `.env`.**
+
+**Verified end to end (beyond the test suite):** a live manual run against real
+`.env` credentials loaded the sample data, generated a correct PDF reflecting
+the real numbers, and delivered it by email to the configured recipient via
+`smtp.gmail.com:587` (STARTTLS) — confirming both correct output and successful
+SMTP delivery, not just that the automated tests pass.
 
 ## Deferred (optional add-ons, not in the dependency set yet)
 - Google Sheets loader (gspread/google-auth) — credentials/ dir is .gitignored
