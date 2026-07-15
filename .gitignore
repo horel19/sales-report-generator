@@ -28,5 +28,10 @@ build/
 # Generated reports (don't commit generated PDFs)
 output/*.pdf
 
+# Real sales data — ignore everything except the committed sample fixture
+data/*
+!data/.gitkeep
+!data/sample_sales.csv
+
 # OS
 .DS_Store
