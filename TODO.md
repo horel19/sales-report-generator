@@ -3,9 +3,20 @@
 ## Status: MVP complete — verified end to end
 
 ## Completed (tested, committed)
-- config.py — Settings via pydantic-settings (tests/test_config.py, 8 tests)
+- config.py — Settings via pydantic-settings (tests/test_config.py, 9 tests)
   - incl. report_schedule_day / report_schedule_hour for the weekly cron trigger
+  - incl. google_sheets_spreadsheet_id (blank -> None) and
+    google_sheets_worksheet_name (default "Sheet1") for the Sheets source
 - data/loaders.py — CSV loading + row validation (tests/test_loaders.py, 4 tests)
+  - _validate_sales_dataframe() shared by both sources so row validation is
+    identical regardless of where the rows came from
+  - Google Sheets alternative source + load_sales() source-picking entry point
+    (tests/test_sheets.py, 9 tests): load_sales_data_from_sheet() reads via
+    gspread.service_account and wraps gspread/google-auth/transport failures in
+    GoogleSheetsError (mirroring EmailDeliveryError, cause preserved); a
+    malformed-credentials JSON raises ValueError directly (own catch branch);
+    load_sales(settings) uses Sheets only when BOTH a credentials path and a
+    spreadsheet id are set, else falls back to CSV
 - processing/transform.py — summarize_weekly() -> WeeklySummary (tests/test_transform.py, 7 tests)
 - report/pdf_generator.py — generate_pdf_report() (tests/test_pdf_generator.py, 6 tests)
   - Arrow glyphs (▲/▼) in format_pct visually confirmed rendering correctly — no fix needed
@@ -15,13 +26,15 @@
     preserved; a missing PDF raises raw FileNotFoundError (pre-network, a
     pipeline bug not a delivery failure); body reuses
     format_currency/format_pct/format_week_range from pdf_generator.py
-- scheduler/jobs.py — run_weekly_report() + build_scheduler() + run_scheduler() (tests/test_jobs.py, 7 tests)
+- scheduler/jobs.py — run_weekly_report() + build_scheduler() + run_scheduler() (tests/test_jobs.py, 8 tests)
   - BlockingScheduler + weekly CronTrigger wired to settings.report_schedule_*
+  - run_weekly_report routes data loading through load_sales(settings), so the
+    source is picked from config without the scheduler branching on settings
   - run_weekly_report is also the immediate/manual-run entry point
-  - Per-run exceptions (SalesDataValidationError, EmailDeliveryError,
-    FileNotFoundError, OSError, plus a broad-catch for anything else) are
-    logger.exception'd and never re-raised — one bad week logs and stops, the
-    scheduler keeps the next scheduled run alive
+  - Per-run exceptions (SalesDataValidationError, GoogleSheetsError,
+    EmailDeliveryError, FileNotFoundError, OSError, plus a broad-catch for
+    anything else) are logger.exception'd and never re-raised — one bad week
+    logs and stops, the scheduler keeps the next scheduled run alive
 - __init__.py main() — console entry point (tests/test_main.py, 3 tests)
   - configures INFO logging to stderr, announces the configured schedule, calls
     scheduler.jobs.run_scheduler(), logs a clean shutdown after it returns
@@ -35,11 +48,13 @@ runnable end to end via `uv run sales-report-generator`, configured via `.env`.*
 `.env` credentials loaded the sample data, generated a correct PDF reflecting
 the real numbers, and delivered it by email to the configured recipient via
 `smtp.gmail.com:587` (STARTTLS) — confirming both correct output and successful
-SMTP delivery, not just that the automated tests pass.
+SMTP delivery, not just that the automated tests pass. This verified the **CSV**
+source path; the **Google Sheets** source path is covered by faked-gspread unit
+tests (tests/test_sheets.py) but has NOT yet been run against a live Google
+Sheet.
 
 ## Deferred (optional add-ons, not in the dependency set yet)
-- Google Sheets loader (gspread/google-auth) — credentials/ dir is .gitignored
-- google-genai LLM insights feature
+- google-genai LLM insights feature — next up
 
 ## Known open issues
 - pyproject.toml still has the placeholder description "Add your description here"
