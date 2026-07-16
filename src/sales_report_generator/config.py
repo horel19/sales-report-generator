@@ -52,7 +52,15 @@ class Settings(BaseSettings):
     google_sheets_worksheet_name: str = "Sheet1"
 
     # --- Other optional integrations ---
+    # GenAI insights are generated only when the API key is set (see
+    # report.insights.generate_insights); otherwise the report degrades cleanly
+    # with no insights paragraph.
     google_genai_api_key: SecretStr | None = None
+    # The Gemini model to ask for the weekly insights paragraph. Routed through
+    # Settings rather than hardcoded because model names change frequently --
+    # e.g. gemini-2.0-flash is already shut down; gemini-3.5-flash is the
+    # current-gen flash at this writing. Override via GOOGLE_GENAI_MODEL.
+    google_genai_model: str = "gemini-3.5-flash"
 
     @field_validator(
         "google_sheets_credentials_path",
