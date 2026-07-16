@@ -17,6 +17,8 @@ _ENV_VARS = (
     "REPORT_RECIPIENT",
     "SALES_DATA_PATH",
     "GOOGLE_SHEETS_CREDENTIALS_PATH",
+    "GOOGLE_SHEETS_SPREADSHEET_ID",
+    "GOOGLE_SHEETS_WORKSHEET_NAME",
     "GOOGLE_GENAI_API_KEY",
 )
 
@@ -103,3 +105,11 @@ def test_missing_required_field_raises_validation_error(missing: str):
     assert len(errors) == 1
     assert errors[0]["loc"] == (missing,)
     assert errors[0]["type"] == "missing"
+
+
+def test_google_sheets_spreadsheet_id_and_worksheet_name_defaults():
+    blank = Settings(_env_file=None, **_valid_fields(google_sheets_spreadsheet_id=""))
+    assert blank.google_sheets_spreadsheet_id is None
+    assert blank.google_sheets_worksheet_name == "Sheet1"
+    set_ = Settings(_env_file=None, **_valid_fields(google_sheets_spreadsheet_id="abc123"))
+    assert set_.google_sheets_spreadsheet_id == "abc123"
