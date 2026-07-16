@@ -47,14 +47,18 @@
 **The full pipeline — load -> transform -> PDF -> email -> schedule — is
 runnable end to end via `uv run sales-report-generator`, configured via `.env`.**
 
-**Verified end to end (beyond the test suite):** a live manual run against real
-`.env` credentials loaded the sample data, generated a correct PDF reflecting
-the real numbers, and delivered it by email to the configured recipient via
+**Verified end to end (beyond the test suite):** live manual runs against real
+`.env` credentials loaded the data, generated a correct PDF reflecting the
+real numbers, and delivered it by email to the configured recipient via
 `smtp.gmail.com:587` (STARTTLS) — confirming both correct output and successful
-SMTP delivery, not just that the automated tests pass. This verified the **CSV**
-source path; the **Google Sheets** source path is covered by faked-gspread unit
-tests (tests/test_sheets.py) but has NOT yet been run against a live Google
-Sheet.
+SMTP delivery, not just that the automated tests pass. **Both** source paths are
+live-verified: the **CSV** path against the sample data, and the **Google Sheets**
+path against a live Google Sheet — a 20-row read through ``load_sales()``
+(clean across repeated runs), a header-only sheet validating as an empty,
+correctly-columned DataFrame (the empty-sheet fix), and the full pipeline
+delivering a real email reading from the sheet — so the once-faked-gspread unit
+tests (tests/test_sheets.py) now have a matching live run, and the header-only
+(no data this week) path is confirmed on both sources.
 
 ## Deferred (optional add-ons, not in the dependency set yet)
 - google-genai LLM insights feature — next up
