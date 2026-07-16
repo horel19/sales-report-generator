@@ -23,6 +23,7 @@ Expected columns (header row, any order):
 * ``salesperson`` — optional (may be missing entirely or blank)
 """
 
+import time
 from collections import defaultdict
 from datetime import date
 from pathlib import Path
@@ -64,6 +65,14 @@ _SHEET_COLUMNS = (
     "unit_price",
     "salesperson",
 )
+
+# Retry tuning for the worksheet read (load_sales_data_from_sheet). A dropped
+# connection (RemoteDisconnected and its kin are OSError subclasses) or a
+# rate-limited / temporarily-unavailable Sheets API (429/500/503) is retried
+# these many times with this fixed backoff -- a 403 / 404 is never retried.
+_RETRYABLE_API_CODES = {429, 500, 503}
+_MAX_READ_ATTEMPTS = 3
+_READ_BACKOFF_SECONDS = (0.5, 1.5)  # waits before attempts 2 and 3
 
 
 class SalesDataValidationError(Exception):
@@ -160,6 +169,50 @@ class GoogleSheetsError(Exception):
     """
 
 
+def _is_retryable_read_error(exc: BaseException) -> bool:
+    """Whether a transient worksheet-read failure is worth retrying.
+
+    A dropped connection (``OSError`` — ``RemoteDisconnected``,
+    ``ConnectionError``, ...) always is: a fresh HTTPS read often succeeds
+    where the previous one's idle connection was closed. A gspread
+    :class:`~gspread.exceptions.APIError` is retryable only for a rate-limit
+    or server-error code (429/500/503); a 403 permission-denied or a 404
+    won't succeed on a retry and is surfaced immediately.
+    """
+    if isinstance(exc, OSError):
+        return True
+    if isinstance(exc, gspread.exceptions.APIError):
+        return exc.code in _RETRYABLE_API_CODES
+    return False
+
+
+def _read_worksheet_records(
+    client: gspread.Client,
+    spreadsheet_id: str,
+    worksheet_name: str,
+) -> list[dict[str, object]]:
+    """Open the worksheet and read its records, retrying transient failures.
+
+    ``open_by_key`` + ``get_all_records`` are two HTTPS reads; either can be
+    dropped mid-flight (``RemoteDisconnected``) or rate-limited (429/503).
+    Retried up to :data:`_MAX_READ_ATTEMPTS` times with a short fixed backoff;
+    a non-transient failure (403, 404, ...) or exhaustion surfaces the last
+    error so the caller wraps it in :class:`GoogleSheetsError`.
+    """
+    last_exc: BaseException | None = None
+    for attempt in range(_MAX_READ_ATTEMPTS):
+        try:
+            worksheet = client.open_by_key(spreadsheet_id).worksheet(worksheet_name)
+            return worksheet.get_all_records()
+        except (gspread.exceptions.GSpreadException, OSError) as exc:
+            last_exc = exc
+            if attempt + 1 < _MAX_READ_ATTEMPTS and _is_retryable_read_error(exc):
+                time.sleep(_READ_BACKOFF_SECONDS[attempt])
+                continue
+            raise
+    raise RuntimeError("unreachable") from last_exc  # pragma: no cover
+
+
 def load_sales_data_from_sheet(
     spreadsheet_id: str,
     worksheet_name: str,
@@ -175,6 +228,12 @@ def load_sales_data_from_sheet(
     A worksheet with headers but no data rows reads back as an empty,
     correctly-columned DataFrame — the Sheets analogue of a header-only CSV —
     rather than failing validation.
+
+    The read is retried on a transient failure (a dropped connection such as
+    ``RemoteDisconnected``, or a rate-limited / temporarily-unavailable API
+    429/500/503) up to :data:`_MAX_READ_ATTEMPTS` times with a short fixed
+    backoff; a non-transient failure (403 permission-denied, 404) is surfaced
+    immediately without retrying.
 
     Args:
         spreadsheet_id: The sheet's id (the long string in its URL).
@@ -207,8 +266,7 @@ def load_sales_data_from_sheet(
             raise GoogleSheetsError(
                 f"Failed to parse Google Sheets credentials from {credentials_path!r}"
             ) from exc
-        worksheet = client.open_by_key(spreadsheet_id).worksheet(worksheet_name)
-        records = worksheet.get_all_records()
+        records = _read_worksheet_records(client, spreadsheet_id, worksheet_name)
         # A header-only worksheet (columns present, zero data rows) reads back
         # as [] from gspread; pandas would otherwise infer a columnless
         # DataFrame and the shared validator would reject it with a misleading

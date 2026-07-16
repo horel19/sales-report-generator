@@ -12,11 +12,13 @@ from pathlib import Path
 
 import pandas as pd
 import pytest
-from gspread.exceptions import SpreadsheetNotFound
+from gspread.exceptions import APIError, SpreadsheetNotFound
 
 import sales_report_generator.data.loaders as loaders
 from sales_report_generator.config import Settings
 from sales_report_generator.data.loaders import (
+    _MAX_READ_ATTEMPTS,
+    _READ_BACKOFF_SECONDS,
     GoogleSheetsError,
     SalesDataValidationError,
     load_sales,
@@ -92,13 +94,34 @@ class _FakeSheets:
     test can assert the ids were wired through correctly.
     """
 
-    def __init__(self, records: list[dict] | None = None) -> None:
+    def __init__(
+        self,
+        records: list[dict] | None = None,
+        *,
+        open_by_key_failures: list[BaseException] | None = None,
+        get_all_records_failures: list[BaseException] | None = None,
+    ) -> None:
         self.records: list[dict] = records or []
+        # Single-shot failure at a named step (the not-found / missing-creds /
+        # malformed-json tests). Mutually exclusive with the per-method FIFO
+        # failure queues below.
         self.raise_on: str | None = None
         self.failure: BaseException | None = None
         self.calls: list[tuple] = []
+        # Transient failures served FIFO at a step: consumed one per call to
+        # that step (empty / None -> no failure). A list of N failures makes
+        # that step fail N times then return normally -- modeling a flaky read
+        # that recovers, or exhaustion when N >= the retry budget.
+        self._open_failures: list[BaseException] = list(open_by_key_failures or [])
+        self._records_failures: list[BaseException] = list(get_all_records_failures or [])
 
     def _maybe_raise(self, name: str) -> None:
+        queue = {
+            "open_by_key": self._open_failures,
+            "get_all_records": self._records_failures,
+        }.get(name)
+        if queue:
+            raise queue.pop(0)
         if name == self.raise_on and self.failure is not None:
             raise self.failure
 
@@ -121,6 +144,27 @@ class _FakeSheets:
         self.calls.append(("get_all_records",))
         self._maybe_raise("get_all_records")
         return self.records
+
+
+class _FakeAPIResponse:
+    """Minimal requests.Response stand-in for gspread.exceptions.APIError.
+
+    APIError.__init__ reads ``response.json()["error"]["code"]`` into the
+    instance ``code`` (other fields ride along for ``__str__``); that is the
+    only surface the retry classifier (:func:`_is_retryable_read_error`) uses.
+    """
+
+    def __init__(self, code: int, message: str, status: str = "") -> None:
+        self._error = {"code": code, "message": message, "status": status}
+        self.text = message
+        self.status_code = code
+
+    def json(self) -> dict[str, object]:
+        return {"error": self._error}
+
+
+def _api_error(code: int, message: str, status: str = "") -> APIError:
+    return APIError(_FakeAPIResponse(code, message, status))
 
 
 @pytest.fixture
@@ -315,3 +359,94 @@ def test_header_only_sheet_validates_as_empty_dataframe(fake_sheets, tmp_path):
 
     assert csv_df.empty
     assert list(csv_df.columns) == list(df.columns)
+
+
+# --- transient-read retry behavior -----------------------------------------
+# A dropped connection (RemoteDisconnected and its ConnectionError kin are
+# OSError subclasses) or a temporarily-unavailable Sheets API (429/500/503) is
+# retried with backoff; a non-transient API error (403/404) is not. time.sleep
+# is patched so the backoff is recorded, not actually waited on.
+
+
+def _sleep_recorder(monkeypatch: pytest.MonkeyPatch) -> list[float]:
+    sleeps: list[float] = []
+    monkeypatch.setattr(loaders.time, "sleep", lambda s: sleeps.append(s))
+    return sleeps
+
+
+def test_transient_get_all_records_drop_is_retried_then_succeeds(fake_sheets, monkeypatch):
+    # RemoteDisconnected is an OSError; a mid-read drop is transient. The loader
+    # retries, and once the read comes back the rows validate normally instead
+    # of failing the whole week on a flaky connection.
+    sleeps = _sleep_recorder(monkeypatch)
+    fake_sheets.records = _VALID_RECORDS
+    fake_sheets._records_failures = [
+        ConnectionError("RemoteDisconnected: Remote end closed connection without response"),
+        ConnectionError("ConnectionResetError(104, 'Connection reset by peer')"),
+    ]
+
+    df = load_sales_data_from_sheet("sheet-id", "Sheet1", Path("/tmp/creds.json"))
+
+    assert len(df) == 2
+    # Three attempts: open_by_key / worksheet / get_all_records each called 3x
+    # (two reads dropped, the third came back). service_account is outside the
+    # retry loop, so it's called once.
+    call_names = [c[0] for c in fake_sheets.calls]
+    assert call_names.count("service_account") == 1
+    assert call_names.count("open_by_key") == 3
+    assert call_names.count("get_all_records") == 3
+    # Backoff applied between attempts only -> one fewer sleep than attempts.
+    assert sleeps == list(_READ_BACKOFF_SECONDS)
+
+
+def test_retryable_api_error_429_is_retried_then_succeeds(fake_sheets, monkeypatch):
+    # A rate-limited read (API error 429) is retryable; a single 429 then a
+    # clean read succeeds, taking exactly one backoff sleep.
+    sleeps = _sleep_recorder(monkeypatch)
+    fake_sheets.records = _VALID_RECORDS
+    fake_sheets._records_failures = [_api_error(429, "RESOURCE_EXHAUSTED: Quota exceeded")]
+
+    df = load_sales_data_from_sheet("sheet-id", "Sheet1", Path("/tmp/creds.json"))
+
+    assert len(df) == 2
+    assert [c[0] for c in fake_sheets.calls].count("get_all_records") == 2
+    assert sleeps == [_READ_BACKOFF_SECONDS[0]]
+
+
+def test_non_retryable_api_error_403_is_not_retried(fake_sheets, monkeypatch):
+    # A 403 permission-denied will never succeed on a retry: no retry, no
+    # sleep, and get_all_records is never reached. Surfaces as GoogleSheetsError
+    # with the APIError (code 403) preserved on __cause__.
+    sleeps = _sleep_recorder(monkeypatch)
+    fake_sheets.records = _VALID_RECORDS
+    fake_sheets._open_failures = [
+        _api_error(403, "PERMISSION_DENIED: The caller does not have permission"),
+    ]
+
+    with pytest.raises(GoogleSheetsError) as exc_info:
+        load_sales_data_from_sheet("sheet-id", "Sheet1", Path("/tmp/creds.json"))
+
+    call_names = [c[0] for c in fake_sheets.calls]
+    assert call_names.count("open_by_key") == 1
+    assert "get_all_records" not in call_names
+    assert sleeps == []
+    assert isinstance(exc_info.value.__cause__, APIError)
+    assert exc_info.value.__cause__.code == 403
+
+
+def test_exhausted_retries_surface_google_sheets_error_with_cause(fake_sheets, monkeypatch):
+    # If the read drops on every attempt up to the retry budget, the last
+    # transient error is surfaced (wrapped in GoogleSheetsError) -- the loader
+    # does not retry forever.
+    sleeps = _sleep_recorder(monkeypatch)
+    fake_sheets.records = _VALID_RECORDS
+    fake_sheets._records_failures = [
+        ConnectionError(f"RemoteDisconnected({i})") for i in range(_MAX_READ_ATTEMPTS)
+    ]
+
+    with pytest.raises(GoogleSheetsError) as exc_info:
+        load_sales_data_from_sheet("sheet-id", "Sheet1", Path("/tmp/creds.json"))
+
+    assert [c[0] for c in fake_sheets.calls].count("get_all_records") == _MAX_READ_ATTEMPTS
+    assert sleeps == list(_READ_BACKOFF_SECONDS)
+    assert isinstance(exc_info.value.__cause__, ConnectionError)
