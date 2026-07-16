@@ -67,7 +67,30 @@ def load_sales_data(sales_data_path: str | Path) -> pd.DataFrame:
             more rows do not match the expected sales record shape.
     """
     df = pd.read_csv(sales_data_path)
+    return _validate_sales_dataframe(df)
 
+
+def _validate_sales_dataframe(df: pd.DataFrame) -> pd.DataFrame:
+    """Validate every row of ``df`` against :class:`SalesRecord`, then return it.
+
+    Shared by both data sources — :func:`load_sales_data` (CSV) and the Google
+    Sheets loader — so row validation is identical regardless of where the rows
+    came from. Required columns must be present even on an empty DataFrame so a
+    wrong-shaped source fails loudly instead of slipping through; then each row
+    is validated, and any failure aggregates into a single
+    :class:`SalesDataValidationError` (with row indices) so every problem is
+    surfaced at once rather than one at a time.
+
+    Args:
+        df: Raw DataFrame with a header row (column names, any order).
+
+    Returns:
+        ``df`` unchanged once every row passes validation.
+
+    Raises:
+        SalesDataValidationError: If required columns are missing or one or
+            more rows do not match the expected sales record shape.
+    """
     missing_columns = _REQUIRED_COLUMNS - set(df.columns)
     if missing_columns:
         raise SalesDataValidationError(
