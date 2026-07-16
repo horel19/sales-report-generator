@@ -1,9 +1,9 @@
 # Sales Report Generator
 
-Automated weekly sales report generator. Reads sales data from a CSV file,
-processes it with pandas, generates a formatted PDF report with reportlab, and emails it
-on a schedule via APScheduler — so a small business owner gets a sales summary in their
-inbox without lifting a finger.
+Automated weekly sales report generator. Reads sales data from a CSV file (or,
+optionally, a Google Sheet), processes it with pandas, generates a formatted PDF
+report with reportlab, and emails it on a schedule via APScheduler — so a small
+business owner gets a sales summary in their inbox without lifting a finger.
 
 ## Stack
 - Python (managed with `uv`)
@@ -32,13 +32,21 @@ Then edit `.env` with real values:
   password.
 - `REPORT_RECIPIENT` — address the weekly report is sent to.
 - `SALES_DATA_PATH` — path to your sales CSV. Defaults to `data/sample_sales.csv`.
+- `GOOGLE_SHEETS_CREDENTIALS_PATH` / `GOOGLE_SHEETS_SPREADSHEET_ID` /
+  `GOOGLE_SHEETS_WORKSHEET_NAME` — optional Google Sheet as the data source
+  instead of the CSV. Used only when **both** `CREDENTIALS_PATH` and
+  `SPREADSHEET_ID` are set; otherwise the CSV above is used. Share the sheet
+  with the service account's `client_email` (inside the credentials JSON) as an
+  Editor — the API returns permission denied otherwise. `WORKSHEET_NAME`
+  defaults to `Sheet1`.
 - `REPORT_SCHEDULE_DAY` / `REPORT_SCHEDULE_HOUR` — weekly cron trigger
   (defaults: `mon` and `8`, i.e. Monday 08:00). `day` is an APScheduler
   day-of-week token (`mon`, `tue`, …).
 
 The sample CSV at `data/sample_sales.csv` (20 synthetic rows) is the default
 `SALES_DATA_PATH`, so the app runs out of the box. Replace it with a real
-export or point `SALES_DATA_PATH` elsewhere. Note `data/` is gitignored except
+export, point `SALES_DATA_PATH` elsewhere, or read from a Google Sheet instead
+(configure the Google Sheets vars above). Note `data/` is gitignored except
 for the sample, so real sales data dropped there won't be committed.
 
 Each run writes the PDF to `output/weekly_sales_report.pdf` (overwritten).
