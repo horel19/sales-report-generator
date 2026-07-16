@@ -17,8 +17,8 @@ class Settings(BaseSettings):
 
     Required values — the SMTP credentials and the report recipient — have no
     sensible default and must be supplied via the environment or ``.env``. The
-    optional Google Sheets and GenAI integrations default to ``None`` so the app
-    degrades gracefully when they are left blank.
+    optional Google Sheets data source and GenAI integration default to unset so
+    the app degrades gracefully (CSV is the default sales data source).
     """
 
     model_config = SettingsConfigDict(
@@ -42,15 +42,21 @@ class Settings(BaseSettings):
     report_schedule_day: str = "mon"
     report_schedule_hour: int = 8
 
-    # --- Data source (CSV by default) ---
+    # --- Data source (CSV is the default; Google Sheets is optional) ---
     sales_data_path: Path = Path("data/sample_sales.csv")
 
-    # --- Optional integrations ---
+    # Google Sheets is used only when BOTH the credentials path and the
+    # spreadsheet id are set (see data.loaders.load_sales); otherwise CSV is read.
     google_sheets_credentials_path: Path | None = None
+    google_sheets_spreadsheet_id: str | None = None
+    google_sheets_worksheet_name: str = "Sheet1"
+
+    # --- Other optional integrations ---
     google_genai_api_key: SecretStr | None = None
 
     @field_validator(
         "google_sheets_credentials_path",
+        "google_sheets_spreadsheet_id",
         "google_genai_api_key",
         mode="before",
     )
