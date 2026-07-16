@@ -195,7 +195,18 @@ def load_sales_data_from_sheet(
             validation (raised by the shared validator, same as the CSV path).
     """
     try:
-        client = gspread.service_account(filename=str(credentials_path))
+        try:
+            client = gspread.service_account(filename=str(credentials_path))
+        except ValueError as exc:
+            # A malformed credentials JSON raises json.JSONDecodeError (a
+            # ValueError subclass) directly from gspread.service_account()
+            # rather than wrapped in GoogleAuthError. Scope this catch to just
+            # that call so an unrelated ValueError elsewhere in the block (e.g.
+            # from pd.DataFrame) is not mislabeled as a credentials-parsing
+            # failure. The message names the credentials file.
+            raise GoogleSheetsError(
+                f"Failed to parse Google Sheets credentials from {credentials_path!r}"
+            ) from exc
         worksheet = client.open_by_key(spreadsheet_id).worksheet(worksheet_name)
         records = worksheet.get_all_records()
         # A header-only worksheet (columns present, zero data rows) reads back
@@ -212,13 +223,6 @@ def load_sales_data_from_sheet(
         # OSError: credentials file missing, or an unwrapped network failure.
         raise GoogleSheetsError(
             f"Failed to read worksheet {worksheet_name!r} from Google Sheet {spreadsheet_id!r}"
-        ) from exc
-    except ValueError as exc:
-        # A malformed credentials JSON raises json.JSONDecodeError (a ValueError
-        # subclass) directly here rather than wrapped in GoogleAuthError, so it
-        # needs its own branch; the message names the credentials file.
-        raise GoogleSheetsError(
-            f"Failed to parse Google Sheets credentials from {credentials_path!r}"
         ) from exc
 
     return _validate_sales_dataframe(df)
