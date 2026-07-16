@@ -1,12 +1,17 @@
-"""Load sales data from a CSV file into a validated pandas DataFrame.
+"""Load sales data — from a CSV file or a Google Sheet — into a validated DataFrame.
 
-Each row of the CSV is validated against a pydantic model describing the
-expected sales record shape. A row that fails (wrong type, negative quantity,
-malformed date, missing required column, ...) is reported with its index; if any
-row fails, loading is aborted with a single aggregated error so every problem is
-surfaced at once rather than one at a time.
+CSV is the default source (:func:`load_sales_data`); Google Sheets is an optional
+alternative (:func:`load_sales_data_from_sheet`). Both feed their rows through a
+single shared validator (:func:`_validate_sales_dataframe`) so the row shape
+contract is identical regardless of source.
 
-Expected CSV columns (header row, any order):
+Each row is validated against a pydantic model describing the expected sales
+record shape. A row that fails (wrong type, negative quantity, malformed date,
+missing required column, ...) is reported with its index; if any row fails,
+loading is aborted with a single aggregated error so every problem is surfaced at
+once rather than one at a time.
+
+Expected columns (header row, any order):
 
     date,product,region,quantity,unit_price,salesperson(,extra columns ignored)
 
@@ -22,7 +27,9 @@ from collections import defaultdict
 from datetime import date
 from pathlib import Path
 
+import gspread
 import pandas as pd
+from google.auth.exceptions import GoogleAuthError
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 
@@ -126,3 +133,66 @@ def _records_with_na_as_none(df: pd.DataFrame) -> list[dict[str, object]]:
         {col: (None if pd.isna(value) else value) for col, value in row.items()}
         for row in df.to_dict(orient="records")
     ]
+
+
+class GoogleSheetsError(Exception):
+    """Raised when loading a Google Sheet as the sales data source fails.
+
+    Wraps the underlying ``gspread`` / ``google-auth`` / transport exception
+    (preserved on ``__cause__`` via ``raise ... from``) so callers catch a
+    single typed exception and can log context — without the app silently
+    succeeding on an empty/garbled read. Mirrors :class:`EmailDeliveryError`.
+    """
+
+
+def load_sales_data_from_sheet(
+    spreadsheet_id: str,
+    worksheet_name: str,
+    credentials_path: str | Path,
+) -> pd.DataFrame:
+    """Read a worksheet from Google Sheets and return a row-validated DataFrame.
+
+    Authenticates with a service-account key (``gspread.service_account``), opens
+    the spreadsheet by id, selects the named worksheet, reads it as records, and
+    runs the result through :func:`_validate_sales_dataframe` — the *same* path
+    the CSV loader uses — so row validation is identical across sources.
+
+    Args:
+        spreadsheet_id: The sheet's id (the long string in its URL).
+        worksheet_name: Tab to read (defaults to ``Sheet1`` via Settings).
+        credentials_path: Path to the service-account JSON key. The sheet must
+            be shared as an Editor with the key's ``client_email`` or the API
+            returns permission denied.
+
+    Returns:
+        The worksheet's rows as a DataFrame once every row passes validation.
+
+    Raises:
+        GoogleSheetsError: If the credentials are missing/unreadable/malformed,
+            the sheet or worksheet isn't found or isn't shared with the service
+            account, or the network transport fails. The original error is on
+            ``__cause__``.
+        SalesDataValidationError: If required columns are missing or rows fail
+            validation (raised by the shared validator, same as the CSV path).
+    """
+    try:
+        client = gspread.service_account(filename=str(credentials_path))
+        worksheet = client.open_by_key(spreadsheet_id).worksheet(worksheet_name)
+        df = pd.DataFrame(worksheet.get_all_records())
+    except (gspread.exceptions.GSpreadException, GoogleAuthError, OSError) as exc:
+        # GSpreadException: sheet/worksheet not found, API error (incl. the 403
+        #   permission-denied the unshared-sheet case returns).
+        # GoogleAuthError: bad/expired/unusable service-account credentials.
+        # OSError: credentials file missing, or an unwrapped network failure.
+        raise GoogleSheetsError(
+            f"Failed to read worksheet {worksheet_name!r} from Google Sheet {spreadsheet_id!r}"
+        ) from exc
+    except ValueError as exc:
+        # A malformed credentials JSON raises json.JSONDecodeError (a ValueError
+        # subclass) directly here rather than wrapped in GoogleAuthError, so it
+        # needs its own branch; the message names the credentials file.
+        raise GoogleSheetsError(
+            f"Failed to parse Google Sheets credentials from {credentials_path!r}"
+        ) from exc
+
+    return _validate_sales_dataframe(df)
