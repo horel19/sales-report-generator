@@ -32,6 +32,8 @@ import pandas as pd
 from google.auth.exceptions import GoogleAuthError
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
+from sales_report_generator.config import Settings
+
 
 class SalesRecord(BaseModel):
     """Shape of a single sale, validated row-by-row against the CSV."""
@@ -196,3 +198,37 @@ def load_sales_data_from_sheet(
         ) from exc
 
     return _validate_sales_dataframe(df)
+
+
+def load_sales(settings: Settings) -> pd.DataFrame:
+    """Run the appropriate loader based on whether Google Sheets is configured.
+
+    Sheets is used only when BOTH a credentials path and a spreadsheet id are set
+    (a sheet id without credentials, or vice versa, would mean a half-finished
+    config — fall back to CSV rather than raise mid-config). Otherwise the CSV
+    loader is used.
+
+    Centralizes the source-selection decision so callers (the scheduler's
+    :func:`run_weekly_report`) take one entry point and don't branch on settings.
+
+    Args:
+        settings: Runtime settings; only the data-source fields are read.
+
+    Returns:
+        A row-validated DataFrame — via :func:`load_sales_data_from_sheet` when
+        Sheets is configured, else :func:`load_sales_data`.
+
+    Raises:
+        GoogleSheetsError / SalesDataValidationError: From the chosen loader.
+        FileNotFoundError: From the CSV loader if ``sales_data_path`` is absent.
+    """
+    if (
+        settings.google_sheets_credentials_path is not None
+        and settings.google_sheets_spreadsheet_id is not None
+    ):
+        return load_sales_data_from_sheet(
+            settings.google_sheets_spreadsheet_id,
+            settings.google_sheets_worksheet_name,
+            settings.google_sheets_credentials_path,
+        )
+    return load_sales_data(settings.sales_data_path)

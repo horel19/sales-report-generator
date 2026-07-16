@@ -1,10 +1,12 @@
 """Schedule and run the weekly sales report pipeline with APScheduler.
 
 A :class:`~apscheduler.schedulers.blocking.BlockingScheduler` runs one job — the
-full pipeline (``load_sales_data`` -> ``summarize_weekly`` ->
+full pipeline (``load_sales`` -> ``summarize_weekly`` ->
 ``generate_pdf_report`` -> ``send_report_email``) — on a weekly
 :class:`~apscheduler.triggers.cron.CronTrigger` whose day-of-week and hour come
-from :class:`Settings`.
+from :class:`Settings`. ``load_sales`` is the source-picking entry point that
+reads Google Sheets when both a credentials path and a spreadsheet id are set,
+and falls back to the CSV otherwise.
 
 The job (:func:`run_weekly_report`) is also the entry point for an immediate,
 manual run: call it directly to exercise the whole pipeline once without
@@ -12,10 +14,10 @@ waiting for the cron schedule — useful to verify the pipeline is healthy befor
 leaving the scheduler running unattended.
 
 Resilience: a single run never lets an exception escape. The pipeline failures
-a week can produce (bad/missing data, a missing sales CSV, an SMTP transport
-failure) are caught and logged with context; an unanticipated exception is also
-caught as a last line of defense so the long-running scheduler keeps firing
-future weeks — one bad report must not kill the process.
+a week can produce (bad/missing data, a missing sales CSV, a Sheets outage, an
+SMTP transport failure) are caught and logged with context; an unanticipated
+exception is also caught as a last line of defense so the long-running scheduler
+keeps firing future weeks — one bad report must not kill the process.
 """
 
 import logging
@@ -25,7 +27,11 @@ from apscheduler.schedulers.blocking import BlockingScheduler
 from apscheduler.triggers.cron import CronTrigger
 
 from sales_report_generator.config import Settings, get_settings
-from sales_report_generator.data.loaders import SalesDataValidationError, load_sales_data
+from sales_report_generator.data.loaders import (
+    GoogleSheetsError,
+    SalesDataValidationError,
+    load_sales,
+)
 from sales_report_generator.mailer.sender import EmailDeliveryError, send_report_email
 from sales_report_generator.processing.transform import summarize_weekly
 from sales_report_generator.report.pdf_generator import generate_pdf_report
@@ -39,8 +45,11 @@ _REPORT_PDF_PATH = Path("output") / "weekly_sales_report.pdf"
 # Pipeline failures a single run can raise, that we log-and-continue on.
 # FileNotFoundError is listed explicitly (the common "sales CSV missing" case)
 # even though OSError already covers it, so the intent reads off the except line.
+# GoogleSheetsError covers a Sheets outage (bad creds, sheet not found, no
+# access, network) so a broken week on the Sheets source logs and is skipped.
 _HANDLED_ERRORS = (
     SalesDataValidationError,
+    GoogleSheetsError,
     EmailDeliveryError,
     FileNotFoundError,
     OSError,
@@ -63,15 +72,16 @@ def run_weekly_report(settings: Settings | None = None) -> None:
     """
     settings = settings or get_settings()
     try:
-        df = load_sales_data(settings.sales_data_path)
+        df = load_sales(settings)
         summary = summarize_weekly(df)
         pdf_path = generate_pdf_report(summary, _REPORT_PDF_PATH)
         send_report_email(pdf_path, settings, summary)
         logger.info("Weekly sales report delivered to %s", settings.report_recipient)
     except _HANDLED_ERRORS as exc:
-        # Bad/missing data, a missing sales CSV, or an SMTP transport failure.
-        # logger.exception keeps the traceback so the bad week is diagnosable
-        # from the log alone, and the scheduler survives into the next run.
+        # Bad/missing data, a Sheets outage, a missing sales CSV, or an SMTP
+        # transport failure. logger.exception keeps the traceback so the bad week
+        # is diagnosable from the log alone, and the scheduler survives into the
+        # next run.
         logger.exception("Weekly report run failed (%s)", type(exc).__name__)
     except Exception:  # noqa: BLE001 - a scheduler must outlive one bad week
         # Last line of defense: an unanticipated failure still must not crash

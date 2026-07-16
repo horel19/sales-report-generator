@@ -13,7 +13,7 @@ import pytest
 from apscheduler.triggers.cron import CronTrigger
 
 from sales_report_generator.config import Settings
-from sales_report_generator.data.loaders import SalesDataValidationError
+from sales_report_generator.data.loaders import GoogleSheetsError, SalesDataValidationError
 from sales_report_generator.mailer.sender import EmailDeliveryError
 from sales_report_generator.scheduler.jobs import (
     _REPORT_PDF_PATH,
@@ -22,7 +22,7 @@ from sales_report_generator.scheduler.jobs import (
 )
 
 # The pipeline's call order, as evaluated left to right in run_weekly_report.
-_JOB_NAMES = ["load_sales_data", "summarize_weekly", "generate_pdf_report", "send_report_email"]
+_JOB_NAMES = ["load_sales", "summarize_weekly", "generate_pdf_report", "send_report_email"]
 
 
 def _settings(**overrides: object) -> Settings:
@@ -66,9 +66,9 @@ class _Pipeline:
         if name == self.raise_at and self.failure is not None:
             raise self.failure
 
-    def load_sales_data(self, path: object) -> object:
-        self.calls.append(("load_sales_data", path))
-        self._maybe_raise("load_sales_data")
+    def load_sales(self, settings: object) -> object:
+        self.calls.append(("load_sales", settings))
+        self._maybe_raise("load_sales")
         return self.df
 
     def summarize_weekly(self, df: object) -> object:
@@ -102,8 +102,8 @@ def test_run_weekly_report_invokes_all_four_in_order_with_passed_through_args(mo
     run_weekly_report(settings=settings)
 
     assert [c[0] for c in pipeline.calls] == _JOB_NAMES
-    # load got the configured sales_data_path
-    assert pipeline.calls[0] == ("load_sales_data", settings.sales_data_path)
+    # load got the settings — the entry point picks the source from them
+    assert pipeline.calls[0] == ("load_sales", settings)
     # summarize got the DataFrame load produced
     assert pipeline.calls[1] == ("summarize_weekly", pipeline.df)
     # generate got (the summary summarize produced, the module's output PDF path)
@@ -115,12 +115,13 @@ def test_run_weekly_report_invokes_all_four_in_order_with_passed_through_args(mo
 @pytest.mark.parametrize(
     "step, exc",
     [
-        ("load_sales_data", SalesDataValidationError("bad data")),
+        ("load_sales", SalesDataValidationError("bad data")),
+        ("load_sales", GoogleSheetsError("sheets down")),  # Sheets outage is handled too
         ("summarize_weekly", ValueError("bad transform")),  # exercises the broad catch
         ("generate_pdf_report", OSError("disk full")),
         ("send_report_email", EmailDeliveryError("smtp down")),
     ],
-    ids=["bad-data", "bad-transform", "disk-full", "smtp-down"],
+    ids=["bad-data", "sheets-outage", "bad-transform", "disk-full", "smtp-down"],
 )
 def test_failure_in_a_step_is_logged_not_raised(monkeypatch, caplog, step, exc):
     pipeline = _Pipeline()
