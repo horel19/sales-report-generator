@@ -282,3 +282,36 @@ def test_malformed_credentials_json_raises_google_sheets_error(fake_sheets):
 
     assert isinstance(exc_info.value.__cause__, ValueError)
     assert "/tmp/bad.json" in str(exc_info.value)
+
+
+def test_header_only_sheet_validates_as_empty_dataframe(fake_sheets, tmp_path):
+    # Regression: a sheet with headers but zero data rows reads back as [] from
+    # get_all_records(); pandas would infer a columnless DataFrame from that and
+    # the shared validator would reject it with a misleading "missing required
+    # columns" -- even though the sheet does have those columns, just no data
+    # yet. The fix builds the empty frame with the expected columns, so an empty
+    # week on the Sheets source validates to an empty DataFrame -- the graceful
+    # "no data this week" path that already works for CSV.
+    fake_sheets.records = []
+
+    df = load_sales_data_from_sheet("sheet-id", "Sheet1", Path("/tmp/creds.json"))
+
+    assert df.empty
+    assert list(df.columns) == [
+        "date",
+        "product",
+        "region",
+        "quantity",
+        "unit_price",
+        "salesperson",
+    ]
+
+    # Parity with the equivalent CSV case: a header-only CSV (same columns, no
+    # rows) validates to the same empty, correctly-columned DataFrame rather
+    # than raising SalesDataValidationError.
+    header_only_csv = tmp_path / "header_only.csv"
+    header_only_csv.write_text("date,product,region,quantity,unit_price,salesperson\n")
+    csv_df = load_sales_data(header_only_csv)
+
+    assert csv_df.empty
+    assert list(csv_df.columns) == list(df.columns)

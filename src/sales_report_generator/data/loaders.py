@@ -52,6 +52,19 @@ class SalesRecord(BaseModel):
 # fails loudly instead of slipping through as a columnless DataFrame.
 _REQUIRED_COLUMNS = {"date", "product", "region", "quantity", "unit_price"}
 
+# The canonical sales column set -- the 5 required plus the optional
+# salesperson -- in schema order. Used to build an empty DataFrame for a
+# header-only sheet where get_all_records() returns [] (see
+# load_sales_data_from_sheet).
+_SHEET_COLUMNS = (
+    "date",
+    "product",
+    "region",
+    "quantity",
+    "unit_price",
+    "salesperson",
+)
+
 
 class SalesDataValidationError(Exception):
     """Raised when one or more sales data rows fail validation."""
@@ -159,6 +172,10 @@ def load_sales_data_from_sheet(
     runs the result through :func:`_validate_sales_dataframe` — the *same* path
     the CSV loader uses — so row validation is identical across sources.
 
+    A worksheet with headers but no data rows reads back as an empty,
+    correctly-columned DataFrame — the Sheets analogue of a header-only CSV —
+    rather than failing validation.
+
     Args:
         spreadsheet_id: The sheet's id (the long string in its URL).
         worksheet_name: Tab to read (defaults to ``Sheet1`` via Settings).
@@ -180,7 +197,14 @@ def load_sales_data_from_sheet(
     try:
         client = gspread.service_account(filename=str(credentials_path))
         worksheet = client.open_by_key(spreadsheet_id).worksheet(worksheet_name)
-        df = pd.DataFrame(worksheet.get_all_records())
+        records = worksheet.get_all_records()
+        # A header-only worksheet (columns present, zero data rows) reads back
+        # as [] from gspread; pandas would otherwise infer a columnless
+        # DataFrame and the shared validator would reject it with a misleading
+        # "missing required columns" -- the sheet has those columns, just no
+        # rows yet. Build the empty frame with the expected columns so an empty
+        # week validates to an empty DataFrame, matching a header-only CSV.
+        df = pd.DataFrame(records) if records else pd.DataFrame(columns=_SHEET_COLUMNS)
     except (gspread.exceptions.GSpreadException, GoogleAuthError, OSError) as exc:
         # GSpreadException: sheet/worksheet not found, API error (incl. the 403
         #   permission-denied the unshared-sheet case returns).

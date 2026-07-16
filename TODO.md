@@ -11,12 +11,15 @@
   - _validate_sales_dataframe() shared by both sources so row validation is
     identical regardless of where the rows came from
   - Google Sheets alternative source + load_sales() source-picking entry point
-    (tests/test_sheets.py, 9 tests): load_sales_data_from_sheet() reads via
+    (tests/test_sheets.py, 10 tests): load_sales_data_from_sheet() reads via
     gspread.service_account and wraps gspread/google-auth/transport failures in
     GoogleSheetsError (mirroring EmailDeliveryError, cause preserved); a
     malformed-credentials JSON raises ValueError directly (own catch branch);
     load_sales(settings) uses Sheets only when BOTH a credentials path and a
-    spreadsheet id are set, else falls back to CSV
+    spreadsheet id are set, else falls back to CSV; a header-only sheet (headers
+    present, zero data rows) reads back as an empty, correctly-columned
+    DataFrame instead of failing validation -- the Sheets analogue of a
+    header-only CSV
 - processing/transform.py — summarize_weekly() -> WeeklySummary (tests/test_transform.py, 7 tests)
 - report/pdf_generator.py — generate_pdf_report() (tests/test_pdf_generator.py, 6 tests)
   - Arrow glyphs (▲/▼) in format_pct visually confirmed rendering correctly — no fix needed
