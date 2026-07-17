@@ -1,6 +1,6 @@
 # TODO / Project State
 
-## Status: MVP complete — verified end to end
+## Status: MVP complete plus both deferred add-ons — verified end to end
 
 ## Completed (tested, committed)
 - config.py — Settings via pydantic-settings (tests/test_config.py, 9 tests)
@@ -11,7 +11,7 @@
   - _validate_sales_dataframe() shared by both sources so row validation is
     identical regardless of where the rows came from
   - Google Sheets alternative source + load_sales() source-picking entry point
-    (tests/test_sheets.py, 10 tests): load_sales_data_from_sheet() reads via
+    (tests/test_sheets.py, 14 tests): load_sales_data_from_sheet() reads via
     gspread.service_account and wraps gspread/google-auth/transport failures in
     GoogleSheetsError (mirroring EmailDeliveryError, cause preserved); a
     malformed-credentials JSON raises ValueError directly (own catch branch);
@@ -19,16 +19,41 @@
     spreadsheet id are set, else falls back to CSV; a header-only sheet (headers
     present, zero data rows) reads back as an empty, correctly-columned
     DataFrame instead of failing validation -- the Sheets analogue of a
-    header-only CSV
+    header-only CSV; transient worksheet-read errors (HTTP 429, or a dropped
+    get_all_records call) are retried with backoff before surfacing as
+    GoogleSheetsError, so a flaky Sheets API no longer fails a week
 - processing/transform.py — summarize_weekly() -> WeeklySummary (tests/test_transform.py, 7 tests)
-- report/pdf_generator.py — generate_pdf_report() (tests/test_pdf_generator.py, 6 tests)
+- report/insights.py — generate_insights(summary, settings) -> str | None
+  (tests/test_insights.py, 6 tests, plus render/omit coverage in
+  tests/test_pdf_generator.py and tests/test_sender.py): asks the configured
+  Gemini model for a short, grounded 2-4 sentence paragraph synthesized ONLY
+  from WeeklySummary's figures (current totals, WoW change, top
+  products/regions); returns None with no API call when
+  settings.google_genai_api_key is unset, and maps any failure
+  (auth/quota/timeout/network, or a non-STOP / empty response) to a logged
+  WARNING + None — never raises, so the report is always delivered. A 30s
+  per-request timeout bounds a wedged GenAI call; the model is
+  settings.google_genai_model (default gemini-3.5-flash, routed through
+  Settings because model names change often); google-genai is the dependency
+  (uv add google-genai). scheduler/jobs.py asks generate_insights exactly ONCE
+  per run and threads the SAME paragraph into both generate_pdf_report's
+  Insights section and send_report_email's body, so the PDF and email never
+  differ (or one has it and one doesn't) for one run — tests/test_jobs.py
+  asserts the 5-stage order, the once-call, and the threading (8 tests).
+- report/pdf_generator.py — generate_pdf_report() (tests/test_pdf_generator.py, 13 tests)
   - Arrow glyphs (▲/▼) in format_pct visually confirmed rendering correctly — no fix needed
-- mailer/sender.py — send_report_email() (tests/test_sender.py, 6 tests)
+  - Optional "Insights" section rendered after the Summary headline when an
+    insights paragraph is threaded in, omitted entirely when None/blank (the
+    GenAI prose is escaped so it isn't parsed as reportlab markup)
+- mailer/sender.py — send_report_email() (tests/test_sender.py, 11 tests)
   - STARTTLS on port 587 with post-upgrade EHLO (RFC 3207); multipart/mixed PDF
     attachment; EmailDeliveryError wraps smtplib/socket failures with cause
     preserved; a missing PDF raises raw FileNotFoundError (pre-network, a
     pipeline bug not a delivery failure); body reuses
     format_currency/format_pct/format_week_range from pdf_generator.py
+  - Optional insights paragraph appended to the body when provided, omitted
+    entirely when None/blank — so the email and the attached PDF stay in sync
+    (both show the same paragraph, or both omit it)
 - scheduler/jobs.py — run_weekly_report() + build_scheduler() + run_scheduler() (tests/test_jobs.py, 8 tests)
   - BlockingScheduler + weekly CronTrigger wired to settings.report_schedule_*
   - run_weekly_report routes data loading through load_sales(settings), so the
@@ -44,7 +69,7 @@
   - console script `sales-report-generator` = `sales_report_generator:main`
   - `uv run sales-report-generator` runs the full pipeline end to end
 
-**The full pipeline — load -> transform -> PDF -> email -> schedule — is
+**The full pipeline — load -> summarize -> insights -> PDF -> email -> schedule — is
 runnable end to end via `uv run sales-report-generator`, configured via `.env`.**
 
 **Verified end to end (beyond the test suite):** live manual runs against real
@@ -60,8 +85,12 @@ delivering a real email reading from the sheet — so the once-faked-gspread uni
 tests (tests/test_sheets.py) now have a matching live run, and the header-only
 (no data this week) path is confirmed on both sources.
 
-## Deferred (optional add-ons, not in the dependency set yet)
-- google-genai LLM insights feature — next up
+## Deferred (optional add-ons)
+(none) — both optional add-ons that were once deferred are now landed in the
+dependency set and complete: the Google Sheets data source (see Completed) and
+the GenAI insights paragraph (above). The project is feature-complete beyond
+the original MVP scope; the lone remaining open issue is a docs nit (the
+placeholder pyproject description — see "Known open issues").
 
 ## Known open issues
 - pyproject.toml still has the placeholder description "Add your description here"
