@@ -7,18 +7,26 @@ The report is laid out with reportlab's Platypus flowables in this order:
 2. Summary totals — current-week revenue and units, each with a week-over-week
    change indicator (up/down arrow and color, or a "no prior data" label when
    there is no prior-week data).
-3. Breakdown tables — by product and by region (revenue and units).
-4. Top performers — top products and top regions by revenue, highlighted.
-5. A bar chart — revenue by product, drawn with reportlab's own charting
+3. Insights — a short natural-language paragraph (from
+   :mod:`sales_report_generator.report.insights`, when an API key is configured
+   and the call succeeds). The whole section is omitted when no paragraph is
+   available; it never shows an empty or placeholder block.
+4. Breakdown tables — by product and by region (revenue and units).
+5. Top performers — top products and top regions by revenue, highlighted.
+6. A bar chart — revenue by product, drawn with reportlab's own charting
    flowables (no matplotlib dependency) and placed beside the product breakdown
    it visualizes. Skipped when there is no product data so an empty week never
    renders a meaningless empty axis frame.
 
 Currency is rendered as ``$1,234.56``; percentage change as ``+150.0%`` with an
 arrow. The generator takes a typed summary and writes it to ``output_path``,
-returning that path so the mailer can attach the file.
+returning that path so the mailer can attach the file. An optional
+``insights`` paragraph, generated once per run and threaded through by the
+orchestrator, is rendered as the Insights section; pass ``None`` (the default)
+to omit it.
 """
 
+import html
 from datetime import datetime
 from pathlib import Path
 
@@ -96,6 +104,37 @@ def _pct_span(change: float | None) -> str:
     pct = change * 100
     hex_color = _POSITIVE if pct > 0 else _NEGATIVE if pct < 0 else _NEUTRAL
     return f'<font color="{hex_color}">{format_pct(change)}</font>'
+
+
+def _escape_for_paragraph(text: str) -> str:
+    """Escape ``&``/``<``/``>`` so model-prose isn't parsed as reportlab markup.
+
+    reportlab ``Paragraph`` renders a small HTML-like subset: a stray ``<`` or
+    ``&`` in a model-generated insights paragraph would be read as a tag/entity
+    start and could break rendering or drop text. GenAI paragraph text is opaque
+    free-form prose, so the three markup-significant characters are escaped
+    rather than interpreted. ``html.escape(..., quote=False)`` is used so the
+    entity escapes are produced by the stdlib at runtime (and quote characters
+    pass through unmodified -- they aren't markup in body text).
+    """
+    return html.escape(text, quote=False)
+
+
+def _insights_block(insights: str | None, styles: dict[str, ParagraphStyle]) -> list:
+    """The Insights heading + paragraph flowables, or an empty list to omit it.
+
+    The section is emitted only when ``insights`` is a non-blank string — never a
+    heading with no paragraph, never a placeholder row. The orchestrator builds
+    the paragraph once per run (or passes ``None`` when the feature is off or the
+    call failed) and threads the same value here, so the PDF and email always
+    show the same paragraph (or both omit it).
+    """
+    if not insights or not insights.strip():
+        return []
+    return [
+        Paragraph("Insights", styles["heading"]),
+        Paragraph(_escape_for_paragraph(insights.strip()), styles["body"]),
+    ]
 
 
 def _styles() -> dict[str, ParagraphStyle]:
@@ -263,8 +302,14 @@ def _revenue_by_product_chart(
     return drawing
 
 
-def _build_story(summary: WeeklySummary) -> list:
-    """Assemble the ordered list of flowables that make up the report."""
+def _build_story(summary: WeeklySummary, insights: str | None = None) -> list:
+    """Assemble the ordered list of flowables that make up the report.
+
+    ``insights`` is the pre-built GenAI paragraph threaded through from the
+    orchestrator (or ``None``). It's rendered as an Insights section right after
+    the Summary; omitted entirely when absent so the report never shows an empty
+    placeholder section.
+    """
     styles = _styles()
     cw = summary.current_week
 
@@ -275,9 +320,17 @@ def _build_story(summary: WeeklySummary) -> list:
         Spacer(1, 10),
         Paragraph("Summary", styles["heading"]),
         _summary_table(summary, styles),
-        Paragraph("Breakdown by Product", styles["heading"]),
-        _breakdown_table(summary.by_product, "Product", "product", styles),
     ]
+
+    # Insights paragraph (optional), placed right after the headline totals.
+    story.extend(_insights_block(insights, styles))
+
+    story.extend(
+        [
+            Paragraph("Breakdown by Product", styles["heading"]),
+            _breakdown_table(summary.by_product, "Product", "product", styles),
+        ]
+    )
 
     # Revenue-by-product chart, placed beside the breakdown it visualizes.
     # Skipped on an empty week so no axis frame is rendered for nothing.
@@ -297,7 +350,9 @@ def _build_story(summary: WeeklySummary) -> list:
     return story
 
 
-def generate_pdf_report(summary: WeeklySummary, output_path: Path) -> Path:
+def generate_pdf_report(
+    summary: WeeklySummary, output_path: Path, insights: str | None = None
+) -> Path:
     """Render ``summary`` to a PDF at ``output_path`` and return that path.
 
     The parent directory is created if missing. Returns the path as a
@@ -306,6 +361,9 @@ def generate_pdf_report(summary: WeeklySummary, output_path: Path) -> Path:
     Args:
         summary: Typed weekly summary to render.
         output_path: Where to write the PDF. A ``str`` is accepted too.
+        insights: Optional GenAI paragraph threaded through from the
+            orchestrator; rendered as the Insights section, or omitted when
+            ``None`` so the report never shows an empty placeholder section.
 
     Returns:
         The path the PDF was written to.
@@ -314,5 +372,5 @@ def generate_pdf_report(summary: WeeklySummary, output_path: Path) -> Path:
     output_path.parent.mkdir(parents=True, exist_ok=True)
 
     doc = SimpleDocTemplate(str(output_path), pagesize=letter, title="Weekly Sales Report")
-    doc.build(_build_story(summary))
+    doc.build(_build_story(summary, insights))
     return output_path
