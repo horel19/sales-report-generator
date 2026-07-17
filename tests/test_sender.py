@@ -248,3 +248,46 @@ def test_missing_pdf_path_raises_file_not_found_not_email_delivery_error(
 
     # The failure pre-dates any SMTP connection — no server was constructed.
     assert smtp_server.instances == []
+
+
+# The insights paragraph is built once per run by the orchestrator and threaded
+# through; these pin the email's half: append to the body when present, omit
+# entirely when absent (the PDF's half is pinned in test_pdf_generator.py).
+INSIGHTS = "South region led the week at $25.00 in revenue, with Gadget up notably."
+
+
+def test_body_includes_insights_when_provided(tmp_path: Path, smtp_server):
+    summary = _summary()
+    send_report_email(_write_pdf(tmp_path, summary), _settings(), summary, insights=INSIGHTS)
+
+    body = _text_body(_sent_message(smtp_server))
+    # The threaded paragraph appears verbatim under the "Insights:" label.
+    assert "Insights:" in body
+    assert INSIGHTS in body
+    # Labeled paragraph sits between the headline numbers and the sign-off line.
+    assert body.index("Insights:") < body.index("The full breakdown is in the attached PDF.")
+
+
+def test_body_omits_insights_and_label_when_none(tmp_path: Path, smtp_server):
+    summary = _summary()
+    send_report_email(_write_pdf(tmp_path, summary), _settings(), summary, insights=None)
+
+    body = _text_body(_sent_message(smtp_server))
+    # No label, no paragraph, no placeholder -- the whole section is dropped.
+    assert "Insights:" not in body
+    assert INSIGHTS not in body
+    # The headline numbers and sign-off are still all present.
+    assert "Revenue this week:" in body
+    assert "Units this week:" in body
+    assert "The full breakdown is in the attached PDF." in body
+
+
+@pytest.mark.parametrize("absent", ["", "   ", "\n\t "])
+def test_body_omits_insights_for_blank_paragraphs(tmp_path: Path, smtp_server, absent):
+    summary = _summary()
+    send_report_email(_write_pdf(tmp_path, summary), _settings(), summary, insights=absent)
+
+    body = _text_body(_sent_message(smtp_server))
+    # None and any blank-ish value all omit the section exactly as None does.
+    assert "Insights:" not in body
+    assert "The full breakdown is in the attached PDF." in body
