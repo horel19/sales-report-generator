@@ -1,9 +1,9 @@
 """Tests for sales_report_generator.scheduler.jobs — weekly pipeline wiring.
 
-The four pipeline functions are replaced with a recording fake so the tests
-never hit real data, generate a real PDF, or send real email. They assert on
-the calls made and the behavior of the scheduler's error handling, not on the
-pipeline's internals or APScheduler's timing.
+The five pipeline functions are replaced with a recording fake so the tests
+never hit real data, call the real GenAI backend, generate a real PDF, or send
+real email. They assert on the calls made and the behavior of the scheduler's
+error handling, not on the pipeline's internals or APScheduler's timing.
 """
 
 import logging
@@ -22,7 +22,13 @@ from sales_report_generator.scheduler.jobs import (
 )
 
 # The pipeline's call order, as evaluated left to right in run_weekly_report.
-_JOB_NAMES = ["load_sales", "summarize_weekly", "generate_pdf_report", "send_report_email"]
+_JOB_NAMES = [
+    "load_sales",
+    "summarize_weekly",
+    "generate_insights",
+    "generate_pdf_report",
+    "send_report_email",
+]
 
 
 def _settings(**overrides: object) -> Settings:
@@ -44,20 +50,22 @@ def _settings(**overrides: object) -> Settings:
 
 
 class _Pipeline:
-    """Recording stand-in for the four pipeline functions imported by jobs.py.
+    """Recording stand-in for the five pipeline functions imported by jobs.py.
 
     Each method records its call (name + args) and returns the next stage's
     sentinel, so a test can assert that load's result reached summarize,
-    summarize's result reached generate AND send, and generate's result reached
-    send. ``raise_at`` makes a chosen step raise, to exercise the scheduler's
-    per-run resilience.
+    summarize's result reached generate_insights AND send, generate_insights's
+    result reached generate AND send, and generate's result reached send.
+    ``raise_at`` makes a chosen step raise, to exercise the scheduler's per-run
+    resilience.
     """
 
     def __init__(self) -> None:
         self.calls: list[tuple] = []
         # distinct sentinels so passed-through args are identifiable in assertions
         self.df = object()  # load's result, consumed by summarize
-        self.summary = object()  # summarize's result, consumed by generate + send
+        self.summary = object()  # summarize's result, consumed by generate_insights + send
+        self.insights = object()  # generate_insights's result, threaded to generate + send
         self.pdf = object()  # generate's result, consumed by send
         self.raise_at: str | None = None
         self.failure: Exception | None = None
@@ -76,13 +84,22 @@ class _Pipeline:
         self._maybe_raise("summarize_weekly")
         return self.summary
 
-    def generate_pdf_report(self, summary: object, out_path: object) -> object:
-        self.calls.append(("generate_pdf_report", summary, out_path))
+    def generate_insights(self, summary: object, settings: object) -> object:
+        self.calls.append(("generate_insights", summary, settings))
+        self._maybe_raise("generate_insights")
+        return self.insights
+
+    def generate_pdf_report(
+        self, summary: object, out_path: object, insights: object = None
+    ) -> object:
+        self.calls.append(("generate_pdf_report", summary, out_path, insights))
         self._maybe_raise("generate_pdf_report")
         return self.pdf
 
-    def send_report_email(self, pdf: object, settings: object, summary: object) -> None:
-        self.calls.append(("send_report_email", pdf, settings, summary))
+    def send_report_email(
+        self, pdf: object, settings: object, summary: object, insights: object = None
+    ) -> None:
+        self.calls.append(("send_report_email", pdf, settings, summary, insights))
         self._maybe_raise("send_report_email")
 
 
@@ -94,7 +111,7 @@ def _wire(monkeypatch: pytest.MonkeyPatch, pipeline: _Pipeline) -> None:
         )
 
 
-def test_run_weekly_report_invokes_all_four_in_order_with_passed_through_args(monkeypatch):
+def test_run_weekly_report_invokes_all_five_in_order_threading_insights_once(monkeypatch):
     pipeline = _Pipeline()
     _wire(monkeypatch, pipeline)
     settings = _settings()
@@ -106,10 +123,27 @@ def test_run_weekly_report_invokes_all_four_in_order_with_passed_through_args(mo
     assert pipeline.calls[0] == ("load_sales", settings)
     # summarize got the DataFrame load produced
     assert pipeline.calls[1] == ("summarize_weekly", pipeline.df)
-    # generate got (the summary summarize produced, the module's output PDF path)
-    assert pipeline.calls[2] == ("generate_pdf_report", pipeline.summary, _REPORT_PDF_PATH)
-    # send got (the PDF generate produced, settings, the summary)
-    assert pipeline.calls[3] == ("send_report_email", pipeline.pdf, settings, pipeline.summary)
+    # generate_insights got (the summary summarize produced, the settings)
+    assert pipeline.calls[2] == ("generate_insights", pipeline.summary, settings)
+    # generate got (the summary, the module's output PDF path, the SAME insights)
+    assert pipeline.calls[3] == (
+        "generate_pdf_report",
+        pipeline.summary,
+        _REPORT_PDF_PATH,
+        pipeline.insights,
+    )
+    # send got (the PDF generate produced, settings, the summary, the SAME insights)
+    assert pipeline.calls[4] == (
+        "send_report_email",
+        pipeline.pdf,
+        settings,
+        pipeline.summary,
+        pipeline.insights,
+    )
+    # The GenAI backend is asked exactly ONCE per run and the same paragraph is
+    # threaded to both outputs — never two calls (one per output), which would
+    # risk the PDF and email showing different paragraphs for a single week.
+    assert [c[0] for c in pipeline.calls].count("generate_insights") == 1
 
 
 @pytest.mark.parametrize(

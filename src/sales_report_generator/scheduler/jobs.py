@@ -1,12 +1,19 @@
 """Schedule and run the weekly sales report pipeline with APScheduler.
 
 A :class:`~apscheduler.schedulers.blocking.BlockingScheduler` runs one job — the
-full pipeline (``load_sales`` -> ``summarize_weekly`` ->
-``generate_pdf_report`` -> ``send_report_email``) — on a weekly
+full pipeline (``load_sales`` -> ``summarize_weekly`` -> ``generate_insights``
+-> ``generate_pdf_report`` -> ``send_report_email``) — on a weekly
 :class:`~apscheduler.triggers.cron.CronTrigger` whose day-of-week and hour come
 from :class:`Settings`. ``load_sales`` is the source-picking entry point that
 reads Google Sheets when both a credentials path and a spreadsheet id are set,
 and falls back to the CSV otherwise.
+
+``generate_insights`` is asked *once* per run and the result threaded unchanged
+into both outputs: :func:`generate_pdf_report` renders it as the PDF's Insights
+section and :func:`send_report_email` appends it to the email body, so the two
+never show different insights (or one with it and one without) for the same run.
+When the feature is off (no API key) or the call fails it returns ``None`` and
+both outputs simply omit the section — the report is delivered regardless.
 
 The job (:func:`run_weekly_report`) is also the entry point for an immediate,
 manual run: call it directly to exercise the whole pipeline once without
@@ -18,6 +25,8 @@ a week can produce (bad/missing data, a missing sales CSV, a Sheets outage, an
 SMTP transport failure) are caught and logged with context; an unanticipated
 exception is also caught as a last line of defense so the long-running scheduler
 keeps firing future weeks — one bad report must not kill the process.
+`generate_insights` itself never raises (it maps any failure to ``None``), so it
+can't take a run down even if the GenAI backend is down.
 """
 
 import logging
@@ -34,6 +43,7 @@ from sales_report_generator.data.loaders import (
 )
 from sales_report_generator.mailer.sender import EmailDeliveryError, send_report_email
 from sales_report_generator.processing.transform import summarize_weekly
+from sales_report_generator.report.insights import generate_insights
 from sales_report_generator.report.pdf_generator import generate_pdf_report
 
 logger = logging.getLogger(__name__)
@@ -74,8 +84,13 @@ def run_weekly_report(settings: Settings | None = None) -> None:
     try:
         df = load_sales(settings)
         summary = summarize_weekly(df)
-        pdf_path = generate_pdf_report(summary, _REPORT_PDF_PATH)
-        send_report_email(pdf_path, settings, summary)
+        # Ask the GenAI backend for a paragraph ONCE and thread the same value
+        # into both outputs, so the PDF and email never show different insights
+        # (or one with it and one without) for a single run. Never raises -- it
+        # maps any failure to None -- so it can't take a run down either.
+        insights = generate_insights(summary, settings)
+        pdf_path = generate_pdf_report(summary, _REPORT_PDF_PATH, insights=insights)
+        send_report_email(pdf_path, settings, summary, insights=insights)
         logger.info("Weekly sales report delivered to %s", settings.report_recipient)
     except _HANDLED_ERRORS as exc:
         # Bad/missing data, a Sheets outage, a missing sales CSV, or an SMTP
