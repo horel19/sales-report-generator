@@ -5,7 +5,11 @@ library's ``email.mime`` classes. The body repeats the week's headline numbers
 (revenue, units, and each one's week-over-week change) using the *same*
 formatting helpers the PDF uses — ``format_currency`` and ``format_pct`` from
 :mod:`sales_report_generator.report.pdf_generator` — so the email and the
-attached report can never disagree on how a number is shown.
+attached report can never disagree on how a number is shown. An optional GenAI
+``insights`` paragraph, built once per run by the orchestrator and threaded
+through to both the PDF and this email, is appended to the body when present and
+omitted entirely when absent — so the report and the email always show the same
+insights (or both omit it) for a given run.
 
 Delivery runs the STARTTLS sequence for port 587: connect, ``starttls()``,
 ``login()``, ``send_message()``. A single typed :class:`EmailDeliveryError`
@@ -52,12 +56,18 @@ class EmailDeliveryError(Exception):
     """
 
 
-def send_report_email(pdf_path: Path, settings: Settings, summary: WeeklySummary) -> None:
+def send_report_email(
+    pdf_path: Path,
+    settings: Settings,
+    summary: WeeklySummary,
+    insights: str | None = None,
+) -> None:
     """Send ``pdf_path`` as an email attachment to ``settings.report_recipient``.
 
     Builds a ``multipart/mixed`` message — a UTF-8 plain-text body summarizing
-    the week's headline numbers plus the PDF as an ``application/pdf``
-    attachment — then connects over SMTP, upgrades to TLS, logs in, and sends.
+    the week's headline numbers (and the ``insights`` paragraph when given) plus
+    the PDF as an ``application/pdf`` attachment — then connects over SMTP,
+    upgrades to TLS, logs in, and sends.
 
     Args:
         pdf_path: Path to the generated PDF report to attach.
@@ -66,6 +76,10 @@ def send_report_email(pdf_path: Path, settings: Settings, summary: WeeklySummary
             ``settings`` is never logged or ``repr``'d (that would expose it).
         summary: The weekly summary the PDF was built from; its headline totals
             fill the email body.
+        insights: Optional GenAI paragraph built once per run by the orchestrator
+            and threaded through to both the PDF and this email. Appended to the
+            body when it is a non-blank string; omitted entirely when ``None`` so
+            the email and report stay in sync (both show it, or both omit it).
 
     Raises:
         EmailDeliveryError: If connecting to, authenticating with, or sending
@@ -74,7 +88,7 @@ def send_report_email(pdf_path: Path, settings: Settings, summary: WeeklySummary
         FileNotFoundError: If ``pdf_path`` does not exist (raised while reading
             the attachment, before any network step).
     """
-    message = _build_message(pdf_path, summary, settings)
+    message = _build_message(pdf_path, summary, settings, insights)
 
     # STARTTLS sequence for port 587: plain connect -> upgrade -> login -> send.
     # NOTE: if SMTP_PORT were ever changed to 465 this would have to use
@@ -98,7 +112,12 @@ def send_report_email(pdf_path: Path, settings: Settings, summary: WeeklySummary
         ) from exc
 
 
-def _build_message(pdf_path: Path, summary: WeeklySummary, settings: Settings) -> MIMEMultipart:
+def _build_message(
+    pdf_path: Path,
+    summary: WeeklySummary,
+    settings: Settings,
+    insights: str | None = None,
+) -> MIMEMultipart:
     """Assemble the ``multipart/mixed`` email: text body + PDF attachment."""
     current = summary.current_week
     message = MIMEMultipart("mixed")
@@ -114,16 +133,19 @@ def _build_message(pdf_path: Path, summary: WeeklySummary, settings: Settings) -
         f"Weekly Sales Report — {format_week_range(current.week_start, current.week_end)}",
         "utf-8",
     )
-    message.attach(MIMEText(_email_body(summary), "plain", _charset="utf-8"))
+    message.attach(MIMEText(_email_body(summary, insights), "plain", _charset="utf-8"))
     message.attach(_pdf_attachment(pdf_path))
     return message
 
 
-def _email_body(summary: WeeklySummary) -> str:
+def _email_body(summary: WeeklySummary, insights: str | None = None) -> str:
     """Short plain-text summary of the week's headline numbers.
 
     Uses ``format_currency`` / ``format_pct`` (the PDF helpers) so a reader sees
-    the same figures and change arrows in the body and the attachment.
+    the same figures and change arrows in the body and the attachment. The
+    ``insights`` paragraph, when a non-blank string, is appended verbatim under a
+    short label; when ``None`` the section is omitted entirely so the body never
+    shows an empty label or placeholder.
     """
     current = summary.current_week
     lines = [
@@ -134,6 +156,12 @@ def _email_body(summary: WeeklySummary) -> str:
         "",
         f"Units this week: {current.units}",
         f"  vs. last week: {format_pct(summary.units_pct_change)}",
+    ]
+    # Insights is a plain-text paragraph (no reportlab markup to escape here),
+    # so it's appended verbatim; only a non-blank paragraph is shown.
+    if insights and insights.strip():
+        lines += ["", "Insights:", insights.strip()]
+    lines += [
         "",
         "The full breakdown is in the attached PDF.",
         "",
