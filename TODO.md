@@ -85,6 +85,22 @@ delivering a real email reading from the sheet — so the once-faked-gspread uni
 tests (tests/test_sheets.py) now have a matching live run, and the header-only
 (no data this week) path is confirmed on both sources.
 
+**GenAI insights ON-path live-verified (2026-07-17):** with
+GOOGLE_GENAI_API_KEY set, a manual run made one real Gemini API call
+(gemini-3.5-flash, ``generativelanguage.googleapis.com`` HTTP 200) and returned
+a grounded paragraph naming the week's notable trend in the week's OWN figures
+(the West region at $424.91 / 19 units, Gadget at $245.00 / 10 units, and a
+−46.0% / −46.4% week-over-week decline) — without inventing any number not in
+the summary. ``run_weekly_report`` asked ``generate_insights`` exactly once and
+threaded the SAME paragraph into both the PDF's Insights section and the email
+body (same object threaded through both call sites), so the read-back of the
+written PDF and the captured sent body both contained the identical paragraph,
+the real email delivered over STARTTLS to the configured recipient, and the run
+read from the live Google Sheet — so the once-mocked tests/test_insights.py
+ON-path now has a matching live run, complementing the live CSV + Sheets
+verification above. The tolerant OFF-path (no key -> None, no API call) is
+unit-tested and was live-checked separately; both paths are now verified.
+
 ## Deferred (optional add-ons)
 (none) — both optional add-ons that were once deferred are now landed in the
 dependency set and complete: the Google Sheets data source (see Completed) and
